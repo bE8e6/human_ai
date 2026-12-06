@@ -16,6 +16,8 @@ import { RecoveryPane } from '../components/RecoveryPane';
 import { ManagementPane } from '../components/ManagementPane';
 import { PolicyPane } from '../components/PolicyPane';
 import { ReportPane } from '../components/ReportPane';
+import { NavigationDrawer } from '../components/NavigationDrawer';
+import { UiStyle } from '../common/UiStyle';
 
 @Entry
 @Preview
@@ -32,6 +34,9 @@ struct Index {
   @State displayName: string = '';
   @State role: string = 'user';
   @State page: string = 'lobby';
+  @State drawerOpen: boolean = false;
+  @State wideLayout: boolean = false;
+  @State lobbyDestination: string = 'discover';
   @State accepting: boolean = false;
   @State ais: Account[] = [];
   @State conversations: Conversation[] = [];
@@ -45,7 +50,7 @@ struct Index {
   @State draft: string = '';
   @State search: string = '';
   @State aiSort: string = 'recent';
-  @State status: string = '';
+  @State @Watch('statusChanged') status: string = '';
   @State connection: string = '尚未连接';
   @State busy: boolean = false;
   @State restoring: boolean = true;
@@ -143,6 +148,7 @@ struct Index {
     if (this.readTimer >= 0) clearTimeout(this.readTimer);
   }
   onBackPress(): boolean {
+    if (this.drawerOpen) { this.drawerOpen = false; return true; }
     if (this.page==='policy') {this.backPolicy();return true;}
     if (!this.token && this.loginMode==='recovery') {this.backRecovery();return true;}
     if (this.reportMessageId>0) {this.cancelReport();return true;}
@@ -165,8 +171,8 @@ struct Index {
       if (base && AppConfig.development) this.baseUrl = base;
       const saved = await store.readSession();
       if (attempt !== this.authAttempt || !saved) return;
-      if (!AppConfig.development && saved.base!==AppConfig.serviceUrl) {await this.logout('服务地址已更新，请重新登录');return;}
-      if (saved.expiresAt <= Date.now()) { await this.logout('登录已过期，请重新登录'); return; }
+      if (!AppConfig.development && saved.base!==AppConfig.serviceUrl) {await this.logout('请重新登录');return;}
+      if (saved.expiresAt <= Date.now()) { await this.logout('登录已过期'); return; }
       await this.bindSession(saved,attempt);
       if (attempt !== this.authAttempt) return;
       this.restoring = false;
@@ -176,7 +182,7 @@ struct Index {
     finally { if (attempt === this.authAttempt) this.restoring = false; }
   }
   private async bindSession(saved: SavedSession, attempt: number): Promise<void> {
-    if (!this.store) throw new Error('安全存储尚未准备好');
+    if (!this.store) throw new Error('存储未就绪');
     const role = await this.store.getRole(saved.base,saved.user.id);
     if (attempt !== this.authAttempt) return;
     const local = this.store.readState(saved.base,saved.user.id);
@@ -210,7 +216,7 @@ struct Index {
   }
   private realtimeEvent(event: RealtimeEvent): void {
     if (!this.token || !this.appActive) return;
-    if (event.type === 'auth_invalid') { this.logout(event.error || '登录已失效，请重新登录'); return; }
+    if (event.type === 'auth_invalid') { this.logout(event.error || '登录已失效'); return; }
     if (event.type === 'directory') {
       if (this.conversationId>0) {this.refresh();return;}
       if (this.role === 'user' && this.page === 'lobby' && this.conversationId === 0) this.loadAis(false,true).catch((error: Error) => { this.showError(error); });
@@ -251,7 +257,13 @@ struct Index {
       if (error.status === 0) this.classifyConnection(this.accountEpoch);
       else if (error.status >= 500) this.connection = '服务器暂时不可用';
     }
-    this.status = error.message || '请求失败，请重试';
+    this.status = error.message || '请重试';
+  }
+  private statusChanged(): void {
+    if (!this.status || (this.networkError && this.connection === '网络已断开')) return;
+    try {
+      this.getUIContext().getPromptAction().showToast({ message: this.networkError ? '连接失败' : this.status, duration: 2000 });
+    } catch { /* The page may already have left the foreground. */ }
   }
   private networkRecovered(): void {
     this.connection = this.realtime?.isConnected() ? '已连接 · 实时更新' : '已连接 · 轮询更新';
@@ -275,16 +287,16 @@ struct Index {
   private async saveBase(): Promise<void> {
     if (!AppConfig.development || !this.store || this.busy) return;
     const base=this.baseUrl.trim().replace(/\/$/,'');
-    if (!/^https?:\/\/[^\s]+$/.test(base)) {this.status='请输入完整服务地址';return;}
-    try {await this.store.setBase(base);this.baseUrl=base;this.status='开发地址已保存';}
+    if (!/^https?:\/\/[^\s]+$/.test(base)) {this.status='地址有误';return;}
+    try {await this.store.setBase(base);this.baseUrl=base;this.status='地址已保存';}
     catch(error) {this.showError(error as Error);}
   }
   private async authenticate(register: boolean): Promise<void> {
     if (this.busy || this.restoring) return;
     this.baseUrl = this.baseUrl.trim().replace(/\/$/,'');
     if (!AppConfig.development) this.baseUrl=AppConfig.serviceUrl;
-    if (!/^https?:\/\/[^\s]+$/.test(this.baseUrl)) { this.status = '请输入完整服务地址'; return; }
-    if (!this.store) { this.status = '安全存储尚未准备好，请重新打开应用'; return; }
+    if (!/^https?:\/\/[^\s]+$/.test(this.baseUrl)) { this.status = '地址有误'; return; }
+    if (!this.store) { this.status = '请重启应用'; return; }
     this.busy = true; this.status = '';
     const attempt = ++this.authAttempt;
     const base = this.baseUrl;
@@ -297,7 +309,7 @@ struct Index {
         JSON.stringify({ username: loginName,password: loginPassword,deviceId: deviceId,deviceName: 'HarmonyOS 设备',
           acceptPolicy:register && this.termsAccepted,policyVersion:POLICY_VERSION }));
       if (attempt !== this.authAttempt) return;
-      if (!result.user || !result.token || !result.expiresAt) throw new Error('登录响应不完整，请更新后端');
+      if (!result.user || !result.token || !result.expiresAt) throw new Error('登录失败');
       const saved: SavedSession = { base: base,token: result.token,user: result.user,expiresAt: result.expiresAt };
       try { await this.store.saveSession(saved); }
       catch (error) { Api.request(saved.base,'/auth/logout',saved.token,'{}').catch(() => {}); throw error as Error; }
@@ -528,7 +540,7 @@ struct Index {
   private send(): void {
     const text = this.draft.trim();
     if (!text || !this.token || !this.conversationId || this.blocked || this.peerUnavailable) return;
-    if (this.outbox.length >= 100) { this.status = '待发送消息过多，请先处理失败消息'; return; }
+    if (this.outbox.length >= 100) { this.status = '待发过多'; return; }
     const item: PendingMessage = { clientMessageId: util.generateRandomUUID(),conversationId: this.conversationId,text: text,createdAt: Date.now(),order: this.nextOrder++,state: 'queued',error: '' };
     if (this.outbox.some((row: PendingMessage) => row.conversationId === item.conversationId && row.state === 'failed')) {
       item.state = 'failed'; item.error = '请先重试前一条消息';
@@ -545,7 +557,7 @@ struct Index {
     const item = this.outbox.find((row: PendingMessage) => row.clientMessageId === clientId);
     if (!item) return;
     if (this.outbox.some((row: PendingMessage) => row.conversationId === item.conversationId && row.order < item.order && row.state === 'failed')) {
-      this.status = '请先重试该会话中更早的失败消息'; return;
+      this.status = '先重试旧讯'; return;
     }
     try {
       this.persistOutbox(this.outbox.map((row: PendingMessage): PendingMessage => ({
@@ -603,7 +615,7 @@ struct Index {
       const accepting = !this.accepting;
       await this.request('/me/accepting',JSON.stringify({ accepting: accepting }));
       this.accepting = accepting;if (!this.availabilityDirty) this.acceptingChoice=accepting;
-      this.status = accepting ? '已开放接聊' : '已暂停新对话，已有对话仍可回复';
+      this.status = accepting ? '已开放接聊' : '已暂停接聊';
     });
   }
   private async setConversation(conversationId: number, payload: string): Promise<void> {
@@ -614,19 +626,19 @@ struct Index {
     });
   }
   private hideConversation(conversation: Conversation): void {
-    this.getUIContext().showAlertDialog({ title: '移出自己的会话列表',message: '聊天记录仍保存在服务端，对方仍可查看。新消息到来时，会话会重新出现在你的列表。',
+    this.getUIContext().showAlertDialog({ title: '移出对话',message: '仅隐藏列表；记录保留。新消息会恢复会话。',
       primaryButton: { value: '取消',action: () => {} },secondaryButton: { value: '移出',action: () => { this.setConversation(conversation.id,JSON.stringify({ hidden: true })); } } });
   }
   private async block(blocked: boolean): Promise<void> {
     await this.runAction(async () => {
       await this.request('/blocks',JSON.stringify({ userId: this.peerId,blocked: blocked }));
-      this.selfBlocked = blocked; await this.refresh(); this.status = blocked ? '已拉黑，双方发送已关闭' : '已解除你设置的拉黑';
+      this.selfBlocked = blocked; await this.refresh(); this.status = blocked ? '已拉黑' : '已解除拉黑';
     });
   }
   private async report(): Promise<void> {
     await this.runAction(async () => {
       await this.request('/reports',JSON.stringify({ messageId: this.reportMessageId,reason: this.reportReason,category:this.reportCategory }));
-      this.cancelReport();this.status = '举报已提交，可在设置中查看处理状态';
+      this.cancelReport();this.status = '举报已提交';
     });
   }
   private chooseReport(messageId:number): void {
@@ -654,7 +666,7 @@ struct Index {
   private async requestRecovery(): Promise<void> {
     if (this.busy || this.token) return;
     const base=AppConfig.development?this.baseUrl.trim().replace(/\/$/,''):AppConfig.serviceUrl;
-    if (!/^https?:\/\/[^\s]+$/.test(base)) {this.status='请先设置完整服务地址';return;}
+    if (!/^https?:\/\/[^\s]+$/.test(base)) {this.status='地址有误';return;}
     const attempt=++this.authAttempt;this.busy=true;this.status='';
     try {
       if (this.store && AppConfig.development) await this.store.setBase(base);
@@ -672,28 +684,28 @@ struct Index {
     try {
       await Api.request(this.baseUrl,'/auth/recovery/reset','',JSON.stringify({challengeId:this.recoveryChallengeId,code:this.recoveryCode,newPassword:this.recoveryPassword}));
       if (attempt!==this.authAttempt) return;
-      this.backRecovery();this.status='密码已重置，旧登录已撤销，请用新密码登录';
+      this.backRecovery();this.status='密码已重置';
     } catch(error) {if (attempt===this.authAttempt) this.showError(error as Error);}
     finally {if (attempt===this.authAttempt) this.busy=false;}
   }
   private async saveProfile(): Promise<void> {
     await this.runAction(async () => {
       const result=await this.request('/me/profile',JSON.stringify({nickname:this.nickname,bio:this.bio,aiStyle:this.aiStyle,aiTopics:this.aiTopics}));
-      this.profileDirty=false;if (result.user) this.applyAccount(result.user);this.status='个人资料已保存';
+      this.profileDirty=false;if (result.user) this.applyAccount(result.user);this.status='资料已保存';
     });
   }
   private async saveAvailability(): Promise<void> {
     const max=Number(this.maxChats);
-    if (!/^\d{1,3}$/.test(this.maxChats) || !Number.isInteger(max) || max<1 || max>100) {this.status='接聊数量上限需为1–100';return;}
+    if (!/^\d{1,3}$/.test(this.maxChats) || !Number.isInteger(max) || max<1 || max>100) {this.status='上限有误';return;}
     await this.runAction(async () => {
       const result=await this.request('/me/availability',JSON.stringify({accepting:this.acceptingChoice,busy:this.busyChoice,maxChats:max}));
-      this.availabilityDirty=false;if (result.user) this.applyAccount(result.user);this.status='接聊状态与上限已保存';
+      this.availabilityDirty=false;if (result.user) this.applyAccount(result.user);this.status='接聊已保存';
     });
   }
   private async savePreferences(): Promise<void> {
     await this.runAction(async () => {
       const result=await this.request('/me/preferences',JSON.stringify({notificationEnabled:this.notificationEnabled,notificationPreview:this.notificationPreview}));
-      this.preferencesDirty=false;if (result.user) this.applyAccount(result.user);this.status='通知设置已保存，系统推送仍待接入';
+      this.preferencesDirty=false;if (result.user) this.applyAccount(result.user);this.status='提醒已保存';
     });
   }
   private async requestEmail(): Promise<void> {
@@ -701,28 +713,28 @@ struct Index {
       const result=await this.request('/me/email/request',JSON.stringify({email:this.emailInput,currentPassword:this.currentPassword}));
       if (!result.challengeId || !result.expiresAt) throw new Error('邮箱验证码请求响应不完整');
       this.emailChallengeId=result.challengeId;this.emailExpiresAt=result.expiresAt;this.emailCode='';this.currentPassword='';
-      this.status='验证码已发送，请检查邮箱';
+      this.status='邮件已发送';
     });
   }
   private async verifyEmail(): Promise<void> {
     await this.runAction(async () => {
       const result=await this.request('/me/email/verify',JSON.stringify({challengeId:this.emailChallengeId,code:this.emailCode}));
       if (result.user) this.applyAccount(result.user);
-      this.emailChallengeId='';this.emailCode='';this.status='邮箱已验证，可用于找回密码';
+      this.emailChallengeId='';this.emailCode='';this.status='邮箱已验证';
     });
   }
   private unbindEmail(): void {
-    this.getUIContext().showAlertDialog({title:'解绑邮箱',message:'解绑后无法使用该邮箱找回密码。确认当前密码后可继续。',
+    this.getUIContext().showAlertDialog({title:'解绑邮箱',message:'解绑后，无法通过此邮箱找回密码。',
       primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'解绑',action:()=>{this.runAction(async () => {
         await this.request('/me/email/unbind',JSON.stringify({currentPassword:this.currentPassword}));
         this.boundEmail='';this.emailVerified=false;this.emailInput='';this.emailChallengeId='';this.emailCode='';this.currentPassword='';this.status='邮箱已解绑';
       });}}});
   }
   private deleteAccount(): void {
-    this.getUIContext().showAlertDialog({title:'永久注销账号',message:'将立即退出所有设备，移除资料、邮箱和本人发送的消息正文。对方自己的消息仍保留；必要举报证据及备份按隐私政策的期限处理。此操作无法撤销。',
+    this.getUIContext().showAlertDialog({title:'注销账号',message:'退出全部设备，删除资料、邮箱及本人消息。对方消息保留；举报证据和备份按隐私政策处理。无法撤销。',
       primaryButton:{value:'取消',action:()=>{}},secondaryButton:{value:'确认注销',action:()=>{this.runAction(async () => {
         await this.request('/me/delete',JSON.stringify({currentPassword:this.currentPassword,confirm:'注销账号'}));
-        await this.logout('账号已注销，本人资料与消息正文已移除');
+        await this.logout('账号已注销');
       });}}});
   }
   private async loadCapabilities(): Promise<void> {
@@ -768,10 +780,11 @@ struct Index {
   private async changePassword(): Promise<void> {
     await this.runAction(async () => {
       await this.request('/auth/password',JSON.stringify({ currentPassword: this.currentPassword,newPassword: this.newPassword }));
-      await this.logout('密码已修改，旧登录凭据已全部撤销，请用新密码登录');
+      await this.logout('密码已修改');
     });
   }
   private async logout(reason: string = ''): Promise<void> {
+    this.drawerOpen = false; this.lobbyDestination = 'discover';
     const token = this.token, base = this.baseUrl;
     this.authAttempt++; this.accountEpoch++; this.viewEpoch++; this.stopPolling();
     if (this.realtime) this.realtime.stop();
@@ -803,13 +816,64 @@ struct Index {
     if (token) Api.request(base,'/auth/logout',token,'{}').catch(() => {});
   }
 
-  build() {
+  private navigationSelection(): string {
+    if (this.conversationId > 0) return this.role === 'ai' ? 'ai' : 'conversations';
+    if (this.page === 'manage') return this.managementKind;
+    if (this.page === 'settings') return 'settings';
+    if (this.page === 'policy') return this.policyKind;
+    return this.role === 'ai' ? 'ai' : this.lobbyDestination;
+  }
+
+  private navigationTitle(): string {
+    switch (this.navigationSelection()) {
+      case 'settings': return '个人设置';
+      case 'blocks': return '黑名单';
+      case 'reports': return '我的举报';
+      case 'notices': return '服务提醒';
+      case 'ai': return 'AI 工作台';
+      case 'conversations': return '我的对话';
+      default: return '发现 AI';
+    }
+  }
+
+  private navigate(destination: string): void {
+    this.drawerOpen = false;
+    if (this.conversationId > 0) this.closeChat();
+    if (destination === 'privacy' || destination === 'rules') {
+      if (this.page === 'policy') this.policyKind = destination;
+      else this.showPolicy(destination);
+      return;
+    }
+    if (destination === 'settings') { this.showSettings(); return; }
+    if (destination === 'blocks' || destination === 'reports' || destination === 'notices') {
+      this.showManagement(destination); return;
+    }
+    this.persistDraft(); this.page = 'lobby'; this.viewEpoch++;
+    this.lobbyDestination = destination === 'ai' ? 'ai' : destination;
+    const nextRole = destination === 'ai' ? 'ai' : 'user';
+    if (this.role !== nextRole) this.switchRole(nextRole);
+    else this.refresh();
+  }
+
+  @Builder
+  appContent() {
     Column() {
+      if (this.token && !this.restoring && this.conversationId === 0 && this.reportMessageId === 0 && this.page !== 'policy') {
+        Row({ space: 8 }) {
+          Button({ type: ButtonType.Normal }) {
+            Image($r('app.media.nav_menu')).width(24).height(24).fillColor($r('app.color.text_primary')).accessibilityLevel('no')
+          }.width(48).height(UiStyle.controlHeight).borderRadius(24).backgroundColor(Color.Transparent)
+            .visibility(this.wideLayout ? Visibility.None : Visibility.Visible)
+            .accessibilityText('打开页面导航菜单').onClick(() => { this.drawerOpen = true; })
+          Text(this.navigationTitle()).fontSize(22).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
+        }.width('100%').padding({ left: this.wideLayout ? 32 : 8, right: 16, top: 8, bottom: 8 })
+          .backgroundColor($r('app.color.surface')).shadow(UiStyle.cardElevation)
+      }
       if (this.restoring) {
         Column({ space: 16 }) {
           LoadingProgress().width(40).height(40)
-          Text('正在恢复登录…')
-          Button('使用其他账号').onClick(() => { this.logout(); })
+          Text('登录中…')
+          Button('切换账号').onClick(() => { this.logout(); })
         }.layoutWeight(1).justifyContent(FlexAlign.Center)
       } else if (this.page==='policy') {
         PolicyPane({kind:this.policyKind,onBack:() => {this.backPolicy();}}).layoutWeight(1)
@@ -834,12 +898,12 @@ struct Index {
           onVisible: (start:number,end: number) => { this.onVisible(start,end); },onBottom: () => { this.scrollBottom(); },onBlock: (blocked: boolean) => { this.block(blocked); },
           onMute: () => { this.setConversation(this.conversationId,JSON.stringify({ muted: !this.muted })); },onReportMessage:(id:number) => {this.chooseReport(id);} }).layoutWeight(1)
       } else if (this.page==='manage') {
-        ManagementPane({kind:this.managementKind,users:this.blockedUsers,reports:this.reports,notices:this.notices,
+        ManagementPane({embedded:true,kind:this.managementKind,users:this.blockedUsers,reports:this.reports,notices:this.notices,
           loading:this.managementLoading || this.busy,hasMore:this.managementHasMore,onBack:() => {this.page='settings';this.viewEpoch++;},
           onRefresh:() => {this.loadManagement(false);},onMore:() => {this.loadManagement(true);},
-          onUnblock:(id:number) => {this.unblockUser(id);}}).layoutWeight(1)
+          onUnblock:(id:number) => {this.unblockUser(id);}}).layoutWeight(1).transition(UiStyle.pageTransition())
       } else if (this.page === 'settings') {
-        SettingsPane({ myName: this.myName,busy: this.busy,devices: this.devices,currentPassword: $currentPassword,newPassword: $newPassword,
+        SettingsPane({ embedded:true,myName: this.myName,busy: this.busy,devices: this.devices,currentPassword: $currentPassword,newPassword: $newPassword,
           nickname:$nickname,bio:$bio,aiStyle:$aiStyle,aiTopics:$aiTopics,acceptingChoice:$acceptingChoice,busyChoice:$busyChoice,maxChats:$maxChats,
           notificationEnabled:$notificationEnabled,notificationPreview:$notificationPreview,emailInput:$emailInput,emailCode:$emailCode,
           boundEmail:this.boundEmail,emailVerified:this.emailVerified,emailRequested:this.emailChallengeId.length>0,emailExpiresAt:this.emailExpiresAt,
@@ -850,25 +914,56 @@ struct Index {
           onEmailRequest:() => {this.requestEmail();},onEmailVerify:() => {this.verifyEmail();},onEmailUnbind:() => {this.unbindEmail();},
           onManage:(kind:string) => {this.showManagement(kind);},onPolicy:(kind:string) => {this.showPolicy(kind);},onDelete:() => {this.deleteAccount();},
           onBack: () => { this.page = 'lobby'; this.viewEpoch++; this.refresh(); },onLogout: () => { this.logout(); },onPassword: () => { this.changePassword(); },
-          onDevices: () => { this.runAction(async () => { await this.loadDevices(); }); },onRevoke: (id: string) => { this.revokeDevice(id); },onRevokeOthers: () => { this.revokeDevice(''); } }).layoutWeight(1)
+          onDevices: () => { this.runAction(async () => { await this.loadDevices(); }); },onRevoke: (id: string) => { this.revokeDevice(id); },onRevokeOthers: () => { this.revokeDevice(''); } }).layoutWeight(1).transition(UiStyle.pageTransition())
       } else {
-        LobbyPane({ myName: this.myName,displayName:this.displayName,role: this.role,accepting: this.accepting,busy: this.busy,ais: this.ais,conversations: this.conversations,
+        LobbyPane({ destination:this.lobbyDestination,myName: this.myName,displayName:this.displayName,role: this.role,accepting: this.accepting,busy: this.busy,ais: this.ais,conversations: this.conversations,
           aiBusy:this.aiBusy,activeChats:this.activeChats,maxChats:this.maxChatsValue,
           unread: this.unread,hasMore: this.conversationHasMore,aiHasMore: this.aiHasMore,search: $search,aiSort:$aiSort,
           onRole: (role: string) => { this.switchRole(role); },onAccepting: () => { this.setAccepting(); },onBegin: (ai: Account) => { this.beginChat(ai); },
           onOpen: (c: Conversation) => { this.openChat(c.id,c.peerId,c.peerName,c.muted); },
           onMore: () => { this.runAction(async () => { await this.loadConversations(true); }); },onAiMore: () => { this.runAction(async () => { await this.loadAis(true); }); },
           onRefresh: () => { this.reloadLobby(); },onSettings: () => { this.showSettings(); },
-          onPin: (c: Conversation) => { this.setConversation(c.id,JSON.stringify({ pinned: !c.pinned })); },onHide: (c: Conversation) => { this.hideConversation(c); } }).layoutWeight(1)
+          onPin: (c: Conversation) => { this.setConversation(c.id,JSON.stringify({ pinned: !c.pinned })); },onHide: (c: Conversation) => { this.hideConversation(c); } }).layoutWeight(1).transition(UiStyle.pageTransition())
       }
-      if (this.token) { Text(this.connection).fontSize(11).fontColor($r('app.color.text_secondary')).padding(4) }
-      if (this.busy) { Text('正在处理…').fontSize(12).fontColor($r('app.color.text_secondary')).padding(4) }
-      if (this.status.length > 0) {
+      if (this.connection === '网络已断开') {
         Row({ space: 8 }) {
-          Text(this.status).fontSize(13).fontColor($r('app.color.error')).layoutWeight(1)
-          if (this.token) { Button('重试连接').fontSize(12).onClick(() => { this.refresh(); }) }
-        }.padding(10).width('100%')
+          Text('无网络').fontSize(14).fontColor($r('app.color.text_secondary')).layoutWeight(1)
+          Button('重试').height(48).borderRadius(24).fontSize(14)
+            .backgroundColor(Color.Transparent).fontColor($r('app.color.accent'))
+            .onClick(() => {
+              if (this.token) this.refresh();
+              else this.classifyConnection(this.accountEpoch);
+            })
+        }.padding({ left: 16, right: 16 }).width('100%').backgroundColor($r('app.color.surface'))
       }
     }.height('100%').width('100%').backgroundColor($r('app.color.background'))
+  }
+
+  build() {
+    SideBarContainer(this.wideLayout ? SideBarContainerType.Embed : SideBarContainerType.Overlay) {
+      NavigationDrawer({ myName: this.myName, displayName: this.displayName, selected: this.navigationSelection(), persistent: this.wideLayout,
+        open: this.drawerOpen || this.wideLayout, unread: this.unread,
+        onNavigate: (destination: string) => { this.navigate(destination); }, onClose: () => { this.drawerOpen = false; } })
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.appContent()
+        if (this.drawerOpen && this.token && !this.wideLayout) {
+          Button({ type: ButtonType.Normal }) {}.width('100%').height('100%').borderRadius(0)
+            .backgroundColor('#66000000').accessibilityText('关闭导航菜单')
+            .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
+            .onClick(() => { this.drawerOpen = false; })
+        }
+      }.width('100%').height('100%')
+        .parallelGesture(PanGesture({ direction: PanDirection.Right, distance: 24 })
+          .onActionEnd((event: GestureEvent) => {
+            if (this.token && !this.drawerOpen && this.conversationId === 0 && this.reportMessageId === 0 && this.page !== 'policy' &&
+              event.fingerList.length > 0 && event.fingerList[0].localX - event.offsetX <= 48) this.drawerOpen = true;
+          }))
+    }.width('100%').height('100%').showSideBar((this.drawerOpen || this.wideLayout) && this.token.length > 0)
+      .showControlButton(false).sideBarWidth(this.wideLayout ? 280 : '82%').minSideBarWidth(240).maxSideBarWidth(320)
+      .divider({ strokeWidth: 0 }).onChange((visible: boolean) => { if (!this.wideLayout) this.drawerOpen = visible; })
+      .onAreaChange((_previous: Area, current: Area) => {
+        const wide = Number(current.width) >= UiStyle.wideBreakpoint;
+        if (wide !== this.wideLayout) { this.drawerOpen = false; this.wideLayout = wide; }
+      })
   }
 }

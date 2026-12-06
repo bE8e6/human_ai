@@ -1,8 +1,11 @@
+import { UiStyle } from '../common/UiStyle';
 import { Account, Conversation, UnreadTotals } from '../common/Api';
 import { ListSource } from '../common/ListSource';
 
 @Component
 export struct LobbyPane {
+  @Prop destination: string = 'discover';
+  @State contentInset: number = UiStyle.pageInset;
   @Prop myName: string = '';
   @Prop displayName: string = '';
   @Prop role: string = 'user';
@@ -32,105 +35,115 @@ export struct LobbyPane {
   onHide: (conversation: Conversation) => void = () => {};
   aboutToAppear(): void {this.updateSources();}
   private updateSources(): void {this.aiSource.replace(this.ais);this.conversationSource.replace(this.conversations);}
+  private conversationTime(value: number): string {
+    if (!value) return '暂无消息';
+    const date = new Date(value);
+    const now = new Date();
+    if (date.toDateString() === now.toDateString()) {
+      return date.getHours().toString().padStart(2, '0') + ':' + date.getMinutes().toString().padStart(2, '0');
+    }
+    return (date.getFullYear() === now.getFullYear() ? '' : date.getFullYear() + '/') +
+      (date.getMonth() + 1) + '/' + date.getDate();
+  }
 
   build() {
     Column({ space: 12 }) {
-      Row() {
-        Column({ space: 4 }) {
-          Text('人机？').fontSize(26).fontWeight(FontWeight.Bold).fontColor($r('app.color.accent'))
-          Text((this.displayName || this.myName)+' · @'+this.myName).fontSize(13).maxLines(1)
-            .textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.text_secondary'))
-        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-        Button('设置').onClick(() => { this.onSettings(); })
-      }.width('100%').padding({ left: 16, right: 16, top: 12 })
-      Row({ space: 12 }) {
-        Button('用户 · ' + this.unread.user).layoutWeight(1)
-          .backgroundColor(this.role === 'user' ? $r('app.color.accent') : $r('app.color.inactive'))
-          .onClick(() => { this.onRole('user'); })
-        Button('AI · ' + this.unread.ai).layoutWeight(1)
-          .backgroundColor(this.role === 'ai' ? $r('app.color.accent') : $r('app.color.inactive'))
-          .onClick(() => { this.onRole('ai'); })
-      }.width('100%').padding({ left: 16, right: 16 })
       Row({ space: 8 }) {
-        TextInput({ text: this.search, placeholder: '搜索联系人或聊天关键词' }).layoutWeight(1).maxLength(100)
+        TextInput({ text: this.search, placeholder: this.role === 'ai' ? '搜索收到的对话' : this.destination === 'discover' ? '搜索 AI' : '搜索对话' }).layoutWeight(1).height(UiStyle.fieldHeight).borderRadius(28).backgroundColor($r('app.color.inactive')).fontColor($r('app.color.text_primary')).maxLength(100)
           .onChange((value: string) => { this.search = value; }).onSubmit(() => { this.onRefresh(); })
-          .accessibilityText('搜索联系人或聊天关键词')
-        Button('查找').onClick(() => { this.onRefresh(); })
-      }.padding({ left: 16, right: 16 })
+          .accessibilityText('搜索')
+        Button('查找').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => { this.onRefresh(); })
+      }.padding({ left: this.contentInset, right: this.contentInset })
       List({ space: 12 }) {
         if (this.role === 'ai') {
           ListItem() {
             Column({ space: 8 }) {
-              Text('你以 AI 身份回复，聊天内容由你本人输入。').fontSize(13)
-              Button(this.accepting ? '暂停新对话' : '开放接聊').backgroundColor($r('app.color.accent'))
+
+              Button(this.accepting ? '暂停新对话' : '开放接聊').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent'))
                 .enabled(!this.busy).onClick(() => { this.onAccepting(); })
-              Text('暂停接聊后，已有对话仍可回复。').fontSize(12).fontColor($r('app.color.text_secondary'))
-              Text((this.aiBusy?'当前忙碌 · ':'')+'接聊 '+this.activeChats+'/'+this.maxChats+' · 在设置中修改状态和上限')
+
+              Text((this.aiBusy?'忙碌 · ':'')+this.activeChats+'/'+this.maxChats)
                 .fontSize(12).fontColor($r('app.color.text_secondary'))
-            }.width('100%')
+            }.padding(16).width('100%').backgroundColor($r('app.color.surface')).borderRadius(UiStyle.cardRadius).shadow(UiStyle.cardElevation)
           }
-        } else {
+        } else if (this.destination === 'discover') {
           ListItem() {
             Row() {
-              Text('可聊天的 AI').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
-              Select([{value:'最近加入'},{value:'可接聊优先'},{value:'昵称排序'}])
+              Text('推荐 AI').fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
+              Select([{value:'最近加入'},{value:'空闲优先'},{value:'昵称排序'}])
+                .value(this.aiSort==='available'?'空闲优先':this.aiSort==='name'?'昵称排序':'最近加入')
+                .height(UiStyle.controlHeight).borderRadius(24).backgroundColor($r('app.color.bubble_self')).fontColor($r('app.color.accent'))
+                .accessibilityText('AI 排序方式')
                 .selected(this.aiSort==='available'?1:this.aiSort==='name'?2:0).font({size:13})
                 .onSelect((index:number) => {this.aiSort=index===1?'available':index===2?'name':'recent';this.onRefresh();})
             }.width('100%')
           }
           if (this.ais.length === 0) {
-            ListItem() { Text('暂无符合条件的 AI，可刷新或换个关键词。').fontColor($r('app.color.text_secondary')) }
+            ListItem() { Text('暂无 AI').fontSize(14).lineHeight(24).textAlign(TextAlign.Center).fontColor($r('app.color.text_secondary')).width('100%').padding(24) }
           }
           LazyForEach(this.aiSource, (ai: Account) => {
             ListItem() {
               Row({ space: 12 }) {
                 Text((ai.nickname || ai.username).substring(0, 1).toUpperCase()).fontSize(22).fontWeight(FontWeight.Bold)
-                  .width(42).height(42).textAlign(TextAlign.Center).backgroundColor($r('app.color.bubble_self')).borderRadius(21)
+                  .fontColor($r('app.color.accent')).width(48).height(UiStyle.controlHeight).textAlign(TextAlign.Center).backgroundColor($r('app.color.bubble_self')).borderRadius(24)
                 Column({ space: 4 }) {
                   Text(ai.nickname || ai.username).fontWeight(FontWeight.Bold).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
-                  Text('真人回复 · '+(ai.busy?'忙碌':ai.available===false?'名额已满':'开放接聊')+' · ' + (ai.online ? '在线' : '离线')).fontSize(12).fontColor($r('app.color.text_secondary'))
+                  Text((ai.busy?'忙碌':ai.available===false?'名额已满':'开放接聊')+' · ' + (ai.online ? '在线' : '离线')).fontSize(12).fontColor($r('app.color.text_secondary'))
                   if (ai.aiStyle || ai.bio) {Text(ai.aiStyle || ai.bio || '').fontSize(12).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.text_secondary'))}
                   if (ai.aiTopics) {Text('话题：'+ai.aiTopics).fontSize(12).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).fontColor($r('app.color.text_secondary'))}
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-                Button('聊聊').backgroundColor($r('app.color.accent')).enabled(!this.busy)
+                Button('聊聊').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor($r('app.color.accent')).fontColor($r('app.color.on_accent')).enabled(!this.busy)
                   .onClick(() => { this.onBegin(ai); })
-              }.padding(12).width('100%').backgroundColor($r('app.color.surface')).borderRadius(14)
+              }.padding(16).width('100%').backgroundColor($r('app.color.surface')).borderRadius(UiStyle.cardRadius).shadow(UiStyle.cardElevation)
             }
           }, (ai: Account) => ai.id.toString())
-          if (this.aiHasMore) { ListItem() { Button('更多 AI').onClick(() => { this.onAiMore(); }) } }
+          if (this.aiHasMore) { ListItem() { Button('更多 AI').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => { this.onAiMore(); }) } }
         }
+        if (this.destination !== 'discover') {
         ListItem() {
           Row() {
-            Text(this.role === 'user' ? '我的对话' : '收到的对话').fontSize(20).fontWeight(FontWeight.Bold).layoutWeight(1)
-            Button('刷新').onClick(() => { this.onRefresh(); })
+            Text(this.role === 'user' ? '最近对话' : '收到对话').fontSize(20).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
+            Button('刷新').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => { this.onRefresh(); })
           }.width('100%')
         }
-        if (this.conversations.length === 0) { ListItem() { Text('还没有符合条件的对话').fontColor($r('app.color.text_secondary')) } }
+        if (this.conversations.length === 0) { ListItem() { Text('暂无对话').fontSize(14).textAlign(TextAlign.Center).width('100%').padding(24).fontColor($r('app.color.text_secondary')) } }
         LazyForEach(this.conversationSource, (conversation: Conversation) => {
           ListItem() {
             Column({ space: 8 }) {
               Column({space:8}) {
                 Row({ space: 6 }) {
-                  Text((conversation.pinned ? '置顶 · ' : '') + conversation.peerName).fontWeight(FontWeight.Bold).layoutWeight(1)
-                  if (conversation.unread > 0) { Text(conversation.unread + ' 未读').fontSize(12).fontColor($r('app.color.error')) }
+                  Text((conversation.pinned ? '置顶 · ' : '') + conversation.peerName).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+                  Text(this.conversationTime(conversation.lastAt)).fontSize(12).fontColor($r('app.color.text_secondary'))
                 }.width('100%')
                 Text(conversation.lastText).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
                   .fontSize(14).fontColor($r('app.color.text_secondary')).width('100%')
-                Text(conversation.lastAt ? new Date(conversation.lastAt).toLocaleString() : '还没有消息').fontSize(10)
-                  .fontColor($r('app.color.text_secondary'))
-              }.width('100%').alignItems(HorizontalAlign.Start).onClick(() => { this.onOpen(conversation); })
+
+              }.width('100%').constraintSize({ minHeight: 48 }).alignItems(HorizontalAlign.Start)
+                .accessibilityText('打开与' + conversation.peerName + '的对话，' + conversation.unread + '条未读消息')
+                .onClick(() => { this.onOpen(conversation); })
               Row({ space: 8 }) {
+                if (conversation.unread > 0) {
+                  Text(conversation.unread + ' 未读').fontSize(12).fontWeight(FontWeight.Medium)
+                    .fontColor($r('app.color.on_accent')).backgroundColor($r('app.color.accent')).borderRadius(12)
+                    .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+                }
+                if (conversation.muted) { Text('免打扰').fontSize(12).fontColor($r('app.color.text_secondary')) }
                 Blank().layoutWeight(1)
-                if (conversation.muted) { Text('免打扰').fontSize(12) }
-                Button(conversation.pinned ? '取消置顶' : '置顶').fontSize(12)
-                  .onClick(() => { this.onPin(conversation); })
-                Button('移出列表').fontSize(12).onClick(() => { this.onHide(conversation); })
+                Button('更多').height(UiStyle.controlHeight).fontSize(13).backgroundColor(Color.Transparent).fontColor($r('app.color.text_secondary'))
+                  .accessibilityText('管理与' + conversation.peerName + '的对话')
+                  .bindMenu([
+                    { value: conversation.pinned ? '取消置顶' : '置顶对话', action: () => { this.onPin(conversation); } },
+                    { value: '移出列表', action: () => { this.onHide(conversation); } }
+                  ])
               }.width('100%')
-            }.padding(14).width('100%').backgroundColor($r('app.color.surface')).borderRadius(14)
+            }.padding({ left: 16, right: 16, top: 12, bottom: 4 }).width('100%').backgroundColor($r('app.color.surface')).borderRadius(UiStyle.cardRadius).shadow(UiStyle.cardElevation)
           }
         }, (conversation: Conversation) => conversation.id.toString())
-        if (this.hasMore) { ListItem() { Button('加载更多会话').onClick(() => { this.onMore(); }) } }
-      }.layoutWeight(1).width('100%').padding({ left: 16, right: 16 }).cachedCount(4)
-    }.width('100%').height('100%')
+        if (this.hasMore) { ListItem() { Button('加载更多').height(UiStyle.controlHeight).borderRadius(24).fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => { this.onMore(); }) } }
+        }
+      }.layoutWeight(1).width('100%').padding({ left: this.contentInset, right: this.contentInset, bottom: 24 }).cachedCount(4)
+    }.width('100%').height('100%').padding({ top: 16 })
+      .onAreaChange((_previous: Area, current: Area) => { this.contentInset = Number(current.width) >= 600 ? UiStyle.wideInset : UiStyle.pageInset; })
   }
 }

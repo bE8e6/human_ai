@@ -7,7 +7,7 @@ export struct PolicyPane {
   build() {
     Column() {
       Row({space:12}) {
-        Button('返回').onClick(() => {this.onBack();})
+        Button('返回').height(48).borderRadius(24).fontSize(14).backgroundColor(Color.Transparent).fontColor($r('app.color.accent')).onClick(() => {this.onBack();})
         Text(this.kind==='privacy'?'隐私政策':'使用规则').fontSize(22).fontWeight(FontWeight.Bold)
       }.padding(16).width('100%')
       Scroll() {
